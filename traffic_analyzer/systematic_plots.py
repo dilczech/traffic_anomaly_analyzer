@@ -1,6 +1,7 @@
 """Diagnostics only for months with confirmed repeated accounting discrepancies."""
 from pathlib import Path
 import hashlib
+from itertools import islice
 
 import numpy as np
 import pandas as pd
@@ -9,17 +10,19 @@ from .balance import monthly_balance_summary,CHECK_NAMES
 from .palette import PALETTE,apply_plot_theme
 
 
-def generate_systematic_plots(context,folder):
+def generate_systematic_plots(context, folder, *, summary=None, max_files=None):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import matplotlib.dates as mdates
     apply_plot_theme(plt)
     details=context.prepared.balance_details
-    summary=monthly_balance_summary(details,context.config)
+    if summary is None:
+        summary = monthly_balance_summary(details, context.config)
     selected=summary[summary["Систематическое расхождение"].eq("Да")]
     records=[]
-    for (section,period),group in selected.groupby(["Участок дороги","Период"]):
+    limit = context.config.limits.max_charts if max_files is None else max_files
+    for (section,period),group in islice(selected.groupby(["Участок дороги","Период"]), limit):
         fig,axes=plt.subplots(len(group),1,figsize=(14,3*len(group)+2),squeeze=False)
         for ax,(_,stat) in zip(axes[:,0],group.iterrows()):
             rows=details[details.road_section.eq(section)&details.timestamp.dt.to_period("M").eq(pd.Period(period))&details["check"].eq(stat["_check"])].sort_values("timestamp")
@@ -37,7 +40,7 @@ def generate_systematic_plots(context,folder):
             ax.grid(axis="y",alpha=.5)
             ax.legend(loc="best",fontsize=9,frameon=False)
             ax.spines[["top","right"]].set_visible(False)
-        fig.suptitle(f"{section} · {period}\nСистематическое расхождение учёта",color=PALETTE["heading"],fontsize=13)
+        fig.suptitle(f"{section} · {period}\nСистематическое расхождение учёта",color=PALETTE["heading"],fontsize=13,parse_math=False)
         fig.text(.5,.025,"Показаны только проверки, прошедшие пороги часов, дней и одинакового знака. Малые расхождения сохранены; связанные проверки не означают независимые ошибки.",ha="center",fontsize=9)
         fig.tight_layout(rect=(.02,.08,.99,.91))
         path=Path(folder)/f"{period}_{hashlib.sha256(section.encode('utf-8')).hexdigest()[:10]}.png"

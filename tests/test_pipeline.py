@@ -8,7 +8,7 @@ from unittest.mock import patch
 import openpyxl
 import pandas as pd
 
-from traffic_analyzer import AnalysisConfig, AnalysisError, LocalFileSource, run_analysis
+from traffic_analyzer import AnalysisConfig, AnalysisError, InputLimits, LocalFileSource, run_analysis
 from traffic_analyzer.cli import main
 from traffic_analyzer.parser import parse_traffic_excel
 from traffic_analyzer.sources import discover_sources
@@ -54,6 +54,47 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(len(frame), 24)
         self.assertEqual(frame.vol_total.tolist(), [1200] * 24)
         self.assertEqual(frame.timestamp.iloc[-1], pd.Timestamp("2020-01-01 23:59:59"))
+
+    def test_ordinary_export_respects_file_archive_and_row_budgets(self):
+        path = self.root / "traffic.xlsx"
+        write_fixture(path)
+        cases = (
+            (InputLimits(max_file_bytes=path.stat().st_size - 1), "размера файла"),
+            (InputLimits(max_unpacked_bytes=path.stat().st_size), "Распакованный XLSX"),
+            (InputLimits(max_worksheet_rows=29), "количества строк"),
+        )
+        for limits, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(InputValidationError, message):
+                parse_traffic_excel(path, limits=limits)
+        self.assertEqual(len(parse_traffic_excel(path, limits=InputLimits(max_worksheet_rows=30))), 24)
+
+    def test_measurement_text_does_not_change_section(self):
+        path = self.root / "traffic.xlsx"
+        write_fixture(path)
+        workbook = openpyxl.load_workbook(path)
+        workbook.active["B7"] = "км 5, комментарий к измерению"
+        workbook.save(path)
+        workbook.close()
+        frame = parse_traffic_excel(path)
+        self.assertEqual(frame.road_section.unique().tolist(), ["км 13+650 а/д Р-193 Воронеж-Тамбов"])
+        self.assertTrue(pd.isna(frame.vol_total.iloc[0]))
+
+    def test_load_error_is_reported_without_losing_healthy_sources(self):
+        paths = [self.root / name for name in ("bad.xlsx", "good.xlsx")]
+        for path in paths:
+            write_fixture(path)
+        loader = openpyxl.load_workbook
+
+        def load(stream, **options):
+            if Path(stream.name) == paths[0]:
+                raise ValueError("Чтение книги")
+            return loader(stream, **options)
+
+        with patch("traffic_analyzer.parser.openpyxl.load_workbook", side_effect=load):
+            result = run_analysis(map(LocalFileSource, paths), self.config)
+        self.assertEqual(result.record_count, 24)
+        self.assertEqual(len(result.source_issues), 1)
+        self.assertTrue(result.report_path.is_file())
 
     def test_wrong_layout_is_rejected_even_with_valid_dates(self):
         path = self.root / "other.xlsx"
@@ -147,6 +188,22 @@ class PipelineTests(unittest.TestCase):
 
     def test_cli_returns_failure_for_missing_input(self):
         self.assertEqual(main(["--input", str(self.root / "missing")]), 1)
+
+    def test_cli_daily_report_covers_selected_day_and_shows_missing_history(self):
+        write_fixture(self.root / "traffic.xlsx")
+        args = ["--input", str(self.root), "--output", str(self.config.output_dir),
+                "--daily-date", "2020-01-02", "--no-plots"]
+        self.assertEqual(main(args), 0)
+        report = self.config.output_dir / "traffic_anomalies_report.xlsx"
+        with pd.ExcelFile(report) as book:
+            self.assertEqual(book.sheet_names, ["Первая проверка", "Аномалии трафика",
+                                                "Качество данных", "Легенда"])
+            quality = book.parse("Качество данных", header=3)
+            self.assertEqual(quality["Начало"].tolist(), ["02.01.2020 00:00"])
+            self.assertEqual(quality["Конец"].tolist(), ["02.01.2020 23:59"])
+            self.assertEqual(quality["Затронуто часов"].tolist(), [24])
+            legend = book.parse("Легенда", header=3)
+            self.assertTrue(legend["Раздел"].eq("Недостаточно истории").any())
 
 
 if __name__ == "__main__":

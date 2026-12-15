@@ -2,6 +2,8 @@
 import numpy as np
 import pandas as pd
 
+from .priorities import NO_SPEED_MATCH, review_intervals
+
 MISSING = "—"
 METRICS = {
     "vol_total": "Интенсивность и категории, оба направления",
@@ -62,6 +64,33 @@ def traffic_view(frame):
         else "Опорная медиана" for _, row in result.iterrows()
     ]
     return result.rename(columns={"Норма": "Ожидаемое значение / порог", "Уровень": "Приоритет"})[columns]
+
+
+def first_review_view(frame):
+    """Show one row per traffic drop interval, with the original measurements inside it."""
+    columns = ["Участок дороги", "Начало", "Конец", "Часов", "Наибольший спад (%)",
+               "Сигнал скорости", "Детали по направлениям"]
+    records = [
+        (group.section, group.start, group.end, group.hours, group.strongest_drop_pct,
+         group.speed_evidence or NO_SPEED_MATCH, "\n".join(review_signal_detail(signal) for signal in group.signals))
+        for group in review_intervals(frame)
+    ]
+    return pd.DataFrame(records, columns=columns)
+
+
+def review_signal_detail(signal):
+    direction = "Общий поток" if signal["Направление"] == "Оба" else signal["Направление"]
+    times = f"{signal['Начало']:%H:%M}–{signal['Конец']:%H:%M}"
+    fact, norm = (f"{signal[key]:,.0f}".replace(",", " ") if pd.notna(signal[key]) else MISSING
+                  for key in ("Факт", "Норма"))
+    details = [f"{direction} {times}", f"{fact} / {norm} авт."]
+    if pd.notna(signal["_drop_pct"]):
+        details.append(f"{signal['_drop_pct']:+.1f}%".replace(".", ","))
+    if pd.notna(signal["Робастный Z"]):
+        details.append(f"Z {signal['Робастный Z']:.2f}".replace(".", ","))
+    if pd.notna(signal["Опорных дней"]):
+        details.append(f"{signal['Опорных дней']:.0f} опорных дней")
+    return " · ".join(details)
 
 
 def regime_view(frame):

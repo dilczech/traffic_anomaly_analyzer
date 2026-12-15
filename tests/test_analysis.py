@@ -9,7 +9,7 @@ import pandas as pd
 
 from traffic_analyzer.baseline import build_context, AnalysisContext
 from traffic_analyzer.detectors import detect_daily_anomalies, detect_monthly_anomalies, detect_regime_changes, monthly_summary
-from traffic_analyzer.models import AnalysisConfig
+from traffic_analyzer.models import AnalysisConfig, InputLimits
 from traffic_analyzer.quality import prepare_data, CATEGORIES
 from traffic_analyzer.reporting import export_anomalies_to_excel
 
@@ -33,6 +33,61 @@ def scale_flow(frame,mask,factor):
 
 
 class AnalysisTests(unittest.TestCase):
+    def test_daily_reference_uses_wider_window_only_when_needed(self):
+        day = pd.Timestamp("2020-06-01")
+        data = sample(days=122, start="2020-02-01")
+        age = (day - data.timestamp.dt.normalize()).dt.days
+        # Five Mondays fall within 84 days, one more at exactly 112 days.
+        data = data[(age % 7 != 0) | age.isin([0, 7, 14, 21, 28, 84, 112, 119])].copy()
+        config = AnalysisConfig(daily_date=day.date())
+        context = build_context(prepare_data(data, config), config)
+        reference = context.daily_reference.iloc[0]
+        self.assertEqual(reference.reference_days, 6)
+        self.assertTrue(pd.notna(reference.expected))
+        self.assertTrue(context.hourly_reference.vol_total_n.eq(6).all())
+
+        shorter = data[data.timestamp.dt.normalize().ne(day - pd.Timedelta(days=112))]
+        context = build_context(prepare_data(shorter, config), config)
+        self.assertEqual(context.daily_reference.iloc[0].reference_days, 5)
+        self.assertTrue(context.hourly_reference.vol_total_expected.isna().all())
+
+    def test_daily_reference_extends_sparse_speed_hours_independently(self):
+        day = pd.Timestamp("2020-06-01")
+        data = sample(days=122, start="2020-02-01")
+        recent = data.timestamp.dt.normalize().between(day - pd.Timedelta(days=56), day - pd.Timedelta(days=1))
+        data.loc[recent & data.timestamp.dt.hour.eq(12), "speed_direct"] = np.nan
+        config = AnalysisConfig(daily_date=day.date())
+        context = build_context(prepare_data(data, config), config)
+        noon = context.hourly_reference.iloc[12]
+        self.assertEqual(noon.vol_total_n, 12)
+        self.assertEqual(noon.speed_direct_n, 8)
+        self.assertEqual(noon.speed_direct_expected, 80)
+        self.assertEqual(context.hourly_reference.iloc[13].speed_direct_n, 12)
+
+    def test_daily_traffic_and_quality_are_invariant_to_future_rows(self):
+        data = sample(days=100)
+        day = pd.Timestamp("2020-04-01")
+        cutoff = day + pd.Timedelta(hours=23)
+        near_midnight = data.timestamp.between(cutoff - pd.Timedelta(hours=1),
+                                              cutoff + pd.Timedelta(hours=3))
+        for prefix in ("vol", "cars"):
+            data.loc[near_midnight, [f"{prefix}_total", f"{prefix}_direct", f"{prefix}_reverse"]] = [20, 10, 10]
+        config = AnalysisConfig(daily_date=day.date())
+        before = detect_daily_anomalies(data[data.timestamp.le(cutoff)], config)
+        after = detect_daily_anomalies(data, config)
+        pd.testing.assert_frame_equal(before, after)
+        self.assertTrue(after["Дата"].eq(day.date()).all())
+        self.assertTrue(after["Тип аномалии"].eq("Часовой спад интенсивности").any())
+        self.assertFalse(after["Тип аномалии"].eq("Подозрение на залипание датчика").any())
+
+    def test_expanded_calendar_obeys_section_hour_budget(self):
+        data = pd.concat([sample(days=2), sample(days=2).assign(road_section="other")])
+        config = AnalysisConfig(limits=InputLimits(max_section_hours=95))
+        with self.assertRaisesRegex(ValueError, "расчётных часов"):
+            prepare_data(data, config=config)
+        config = AnalysisConfig(limits=InputLimits(max_section_hours=96))
+        self.assertEqual(len(prepare_data(data, config=config).hourly), 96)
+
     def test_missing_whole_day_is_quality_not_traffic_drop(self):
         data=sample()
         date=pd.Timestamp("2020-02-20")
@@ -82,6 +137,18 @@ class AnalysisTests(unittest.TestCase):
     def test_normal_weekly_pattern_has_no_traffic_events(self):
         events=detect_daily_anomalies(build_context(prepare_data(sample()),AnalysisConfig()))
         self.assertTrue(events.empty)
+
+    def test_direction_share_event_covers_only_the_daytime_hours_compared(self):
+        data = sample(days=70)
+        day = pd.Timestamp("2020-02-20")
+        daytime = data.timestamp.dt.normalize().eq(day) & data.timestamp.dt.hour.between(7, 21)
+        data.loc[daytime, ["vol_direct", "cars_direct"]] = 0
+        data.loc[daytime, "vol_reverse"] = data.loc[daytime, "vol_total"]
+        data.loc[daytime, "cars_reverse"] = data.loc[daytime, "vol_total"]
+        events = detect_daily_anomalies(data)
+        share = events[events["Тип аномалии"].eq("Нетипичное распределение направлений")].iloc[0]
+        self.assertEqual(share["Начало"], day + pd.Timedelta(hours=7))
+        self.assertEqual(share["Конец"], day + pd.Timedelta(hours=21, minutes=59, seconds=59))
 
     def test_jam_requires_same_hour_and_handles_reverse(self):
         data=sample(days=1)
@@ -143,7 +210,7 @@ class AnalysisTests(unittest.TestCase):
         for _,event in events.iterrows():
             self.assertAlmostEqual(event["Отклонение (%)"],(event["Факт"]-event["Норма"])/event["Норма"]*100)
 
-    def test_report_ends_with_legend_and_explains_insufficient_years(self):
+    def test_report_focuses_on_events_and_ends_with_legend(self):
         context=build_context(prepare_data(sample(days=3)),AnalysisConfig())
         events=detect_daily_anomalies(context)
         months=detect_monthly_anomalies(context)
@@ -152,11 +219,17 @@ class AnalysisTests(unittest.TestCase):
             export_anomalies_to_excel(events,months,path,context=context)
             book=openpyxl.load_workbook(path,data_only=True)
             try:
-                self.assertEqual(book.sheetnames[-1],"Легенда")
+                self.assertEqual(book.sheetnames, [
+                    "Первая проверка", "Аномалии трафика", "Изменения режима", "События по месяцам",
+                    "Качество данных", "Легенда",
+                ])
                 self.assertGreater(book["Легенда"].max_row,20)
-                values=list(book["Месячные показатели"].values)
-                self.assertIn("Межгодовое сравнение",values[0])
-                self.assertFalse(any(str(cell.value).startswith("_") for cell in book["Качество данных"][1]))
+                stats = monthly_summary(context)
+                self.assertEqual(stats.iloc[0]["Статус YoY"], "Месяц неполный или содержит сбои")
+                self.assertFalse(any(str(cell.value).startswith("_") for cell in book["Качество данных"][4]))
+                for sheet in book:
+                    self.assertEqual(sheet["A1"].value, sheet.title)
+                    self.assertTrue(sheet["B2" if sheet.max_column > 3 else "A2"].value)
             finally:
                 book.close()
 

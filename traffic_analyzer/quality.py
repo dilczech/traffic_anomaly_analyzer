@@ -22,11 +22,39 @@ class PreparedData:
 
 def prepare_data(data: pd.DataFrame, config=None) -> PreparedData:
     config=config or AnalysisConfig()
+    limits = config.limits
+    if data.empty:
+        raise ValueError("Нет почасовых данных для анализа.")
+    if len(data) > limits.max_records:
+        raise ValueError("Превышен лимит почасовых записей задания.")
     data = data.copy()
     data["timestamp"] = pd.to_datetime(data["timestamp"]).dt.floor("h")
+    if data.timestamp.isna().any() or data.road_section.isna().any():
+        raise ValueError("У записи отсутствует дата или участок.")
+    report_day = pd.Timestamp(config.daily_date).normalize() if config.daily_date is not None else None
+    if report_day is not None:
+        day_end = report_day + pd.Timedelta(hours=23)
+        data = data[data.timestamp.le(day_end)]
+        if data.empty:
+            raise ValueError("Нет записей на указанную дату или за предшествующие ей дни.")
+    section_count = data.road_section.nunique()
+    if section_count > limits.max_sections:
+        raise ValueError("Превышен лимит количества участков задания.")
     if data.duplicated(["road_section", "timestamp"]).any():
         raise ValueError("Повторяющиеся записи «участок + час».")
-    calendar = pd.date_range(data.timestamp.min().normalize(), data.timestamp.max().normalize() + pd.Timedelta(hours=23), freq="h")
+    first, last = data.timestamp.min(), data.timestamp.max()
+    if report_day is not None:
+        # Include enough hours before the oldest reference day to detect streaks across midnight.
+        padding_days = (max(5, config.zero_packet_hours) + 22) // 24
+        earliest = report_day - pd.Timedelta(days=config.daily_fallback_window_days + padding_days)
+        first = max(first.normalize(), earliest)
+        last = day_end
+    days_in_period = (last.date() - first.date()).days + 1
+    if days_in_period > limits.max_calendar_days:
+        raise ValueError("Превышен лимит длительности анализируемого периода.")
+    if days_in_period * 24 * section_count > limits.max_section_hours:
+        raise ValueError("Превышен лимит расчётных часов по всем участкам.")
+    calendar = pd.date_range(first.normalize(), last.normalize() + pd.Timedelta(hours=23), freq="h")
     hourly_frames, raw_frames, balance_frames, days, events = [], [], [], [], []
     for section, raw in data.groupby("road_section"):
         raw = raw.set_index("timestamp")
@@ -48,7 +76,7 @@ def prepare_data(data: pd.DataFrame, config=None) -> PreparedData:
             elif col.startswith("speed_"):
                 invalid[col] |= h[col] > 250
             else:
-                invalid[col] |= h[col].mod(1).ne(0)
+                invalid[col] |= h[col].mod(1).ne(0) | h[col].gt(limits.max_hourly_count)
         # Do not turn invalid data into zero; plots show gaps for these fields.
         h[numeric] = h[numeric].mask(invalid)
         balance_bad = pd.Series(False, index=h.index)
@@ -79,6 +107,8 @@ def prepare_data(data: pd.DataFrame, config=None) -> PreparedData:
                 "valid_hours": valid, "complete": complete,
                 "daily_vol": g.vol_total.sum(min_count=24) if complete else np.nan,
             })
+            if report_day is not None and day != report_day:
+                continue
             masks = [
                 (~g.observed, "Пропуск измерений", "vol_total"),
                 (g.balance_bad, "Не сходятся суммы транспорта", "vol_total"),

@@ -5,6 +5,7 @@ import pandas as pd
 from .baseline import AnalysisContext, build_context
 from .events import TrafficEvent, event_frame, runs, EVENT_COLUMNS
 from .models import AnalysisConfig
+from .priorities import HOURLY_DROP, annotate_speed_evidence
 from .quality import prepare_data
 
 
@@ -17,6 +18,10 @@ def as_context(data, config=None):
 
 def percentage(value, expected):
     return (value-expected)/expected*100 if pd.notna(expected) and expected > 0 else None
+
+
+def hourly_volume_practical_threshold(expected, config):
+    return np.maximum(expected.abs() * config.hourly_delta_pct / 100, 50)
 
 
 def detect_daily_anomalies(data, config=None):
@@ -33,8 +38,8 @@ def detect_daily_anomalies(data, config=None):
             expected = g[f"{metric}_expected"]
             residual = g[metric]-expected
             z = residual/g[f"{metric}_sigma"]
-            practical = residual.abs() >= np.maximum(expected.abs()*policy.hourly_delta_pct/100, 50)
-            for sign, kind in ((-1, "Часовой спад интенсивности"), (1, "Часовой всплеск интенсивности")):
+            practical = residual.abs() >= hourly_volume_practical_threshold(expected, policy)
+            for sign, kind in ((-1, HOURLY_DROP), (1, "Часовой всплеск интенсивности")):
                 mask = g.valid_volume & z.mul(sign).ge(policy.z_threshold) & practical
                 for start, end in runs(mask.to_numpy()):
                     interval = g.iloc[start:end+1]
@@ -98,15 +103,15 @@ def detect_daily_anomalies(data, config=None):
             norm_ratio = daytime.vol_direct_expected.sum(min_count=15)/norm_total if norm_total>0 else np.nan
             if pd.notna(norm_ratio) and abs(observed_ratio-norm_ratio)>=.25:
                 events.append(TrafficEvent(
-                    section, day, day+pd.Timedelta(hours=23), "Трафик", "Нетипичное распределение направлений",
+                    section, daytime.timestamp.iloc[0], daytime.timestamp.iloc[-1], "Трафик", "Нетипичное распределение направлений",
                     scope="Сутки", metric="vol_direct", direction="Прямое", value=observed_ratio*100,
                     expected=norm_ratio*100, reference_days=n,
                     description=f"Доля прямого направления за 07–21 ч отличается от своей нормы на {(observed_ratio-norm_ratio)*100:+.1f} п.п.",
                 ))
     traffic = event_frame(events)
     records=context.prepared.quality_events.to_dict("records")+traffic.to_dict("records")
-    from .priorities import promote_correlated_events
-    return promote_correlated_events(pd.DataFrame(records,columns=EVENT_COLUMNS)).sort_values(["Участок дороги", "Начало"]).reset_index(drop=True)
+    combined = pd.DataFrame(records, columns=EVENT_COLUMNS)
+    return annotate_speed_evidence(combined).sort_values(["Участок дороги", "Начало"]).reset_index(drop=True)
 
 
 def detect_regime_changes(data, config=None):

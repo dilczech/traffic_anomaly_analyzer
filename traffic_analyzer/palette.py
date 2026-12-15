@@ -15,14 +15,30 @@ PALETTE = {
     "paper": "#FFFFFF",
 }
 
+EXCEL_PALETTE = {
+    "header": "#153441",
+    "header_text": "#FFFFFF",
+    "heading": "#235566",
+    "text": "#183741",
+    "reference": "#526974",
+    "stripe": "#ECF3F6",
+    "paper": "#FFFFFF",
+    "accent": "#C87535",
+    "high_priority": "#FCE0C5",
+    "high_priority_text": "#823811",
+    "observation": "#E1EEF2",
+    "observation_text": "#235566",
+}
+
 
 def excel_colour(role):
-    return PALETTE[role].lstrip("#")
+    return EXCEL_PALETTE[role].lstrip("#")
 
 
 def apply_plot_theme(plt):
     plt.rcParams.update({
         "font.family": "DejaVu Sans",
+        "text.usetex": False,
         "text.color": PALETTE["text"],
         "axes.labelcolor": PALETTE["text"],
         "axes.titlecolor": PALETTE["heading"],

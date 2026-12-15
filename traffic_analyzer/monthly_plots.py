@@ -1,11 +1,12 @@
 """Optional monthly overview renderer."""
 import hashlib
+from itertools import islice
 from pathlib import Path
 import pandas as pd
 from .palette import PALETTE, apply_plot_theme
 BLUE, RED, GRAY, PURPLE = (PALETTE[k] for k in ("fact", "anomaly", "reference", "quality"))
 
-def generate_monthly_plots(context, monthly_events, output_folder):
+def generate_monthly_plots(context, monthly_events, output_folder, *, max_files=None):
     """Overview keeps missing-month gaps and displays coverage beside traffic."""
     import matplotlib
     matplotlib.use("Agg")
@@ -17,7 +18,9 @@ def generate_monthly_plots(context, monthly_events, output_folder):
     output_folder.mkdir(parents=True,exist_ok=True)
     apply_plot_theme(plt)
     summary=monthly_summary(context)
-    for section,g in summary.groupby("Участок дороги"):
+    limit = context.config.limits.max_charts if max_files is None else max_files
+    records = []
+    for section,g in islice(summary.groupby("Участок дороги"), limit):
         g=g.sort_values("Период")
         dates=pd.to_datetime(g["Период"]+"-01")
         fig,axes=plt.subplots(3,1,figsize=(12,9),sharex=True)
@@ -43,12 +46,15 @@ def generate_monthly_plots(context, monthly_events, output_folder):
         axes[2].xaxis.set_major_locator(mdates.MonthLocator(interval=max(1,len(g)//12)))
         axes[2].xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m"))
         axes[2].tick_params(axis="x",rotation=35)
-        fig.suptitle(section+"\nМесячный обзор: трафик и качество измерений",fontsize=13,color=PALETTE["heading"])
+        fig.suptitle(section+"\nМесячный обзор: трафик и качество измерений",fontsize=13,color=PALETTE["heading"],parse_math=False)
         note="Нет достаточных данных для YoY: отсутствие меток не означает отсутствие отклонений." if not g["Статус YoY"].eq("Доступно сравнение").any() else "YoY оценивается только для пригодных месяцев; опорные годы указаны в Excel."
         fig.text(.5,.025,note,ha="center",fontsize=9)
         fig.subplots_adjust(left=.10,right=.97,top=.90,bottom=.12,hspace=.2)
         digest=hashlib.sha256(section.encode("utf-8")).hexdigest()[:10]
+        name = f"monthly_{digest}.png"
         try:
-            fig.savefig(output_folder/f"monthly_{digest}.png",dpi=110)
+            fig.savefig(output_folder/name,dpi=110)
         finally:
             plt.close(fig)
+        records.append({"section": section, "file": name})
+    return records

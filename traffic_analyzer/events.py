@@ -33,7 +33,7 @@ class TrafficEvent:
         label = metric_labels.get(self.metric, self.metric)
         description = self.description
         direction = self.direction
-        from .priorities import event_priority
+        from .priorities import SPEED_EVIDENCE, event_priority
         priority,reason=event_priority(self)
         if self.category == "Качество данных":
             label, unit = ("Пригодность месяца", "%") if self.scope == "Месяц" else ("Затронуто часов", "ч")
@@ -63,6 +63,7 @@ class TrafficEvent:
             "Опорных лет": self.reference_years if self.scope == "Месяц" and self.reference_years else None,
             "Пояснение": description+" Приоритет: "+reason,
             "_metric": self.metric,
+            SPEED_EVIDENCE: None,
         }
 
 

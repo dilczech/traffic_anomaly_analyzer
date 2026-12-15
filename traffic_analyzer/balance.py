@@ -7,12 +7,14 @@ import pandas as pd
 from .models import AnalysisConfig
 
 CATEGORIES = ["cars", "small_trucks", "med_trucks", "large_trucks", "road_trains", "buses", "motos"]
+CATEGORY_NAMES = dict(zip(CATEGORIES, ["Легковые", "Малые грузовые", "Грузовые", "Большие грузовые", "Автопоезда", "Автобусы", "Мотоциклы"]))
 VOLUME_COLUMNS = ["vol_total", "vol_direct", "vol_reverse"]
 CHECK_NAMES = {
     "directions": "Общий поток и сумма направлений",
     "categories_total": "Общий поток и сумма категорий",
     "categories_direct": "Прямое направление и сумма категорий",
     "categories_reverse": "Обратное направление и сумма категорий",
+    **{f"category_directions_{category}": f"{label}: сумма направлений" for category, label in CATEGORY_NAMES.items()},
 }
 
 
@@ -36,6 +38,11 @@ def balance_checks(frame, config=None):
         columns=[f"{category}_{suffix}" for category in CATEGORIES]
         if set(columns).issubset(frame.columns):
             operands.append((f"categories_{suffix}",label,frame[f"vol_{suffix}"],frame[columns].sum(axis=1,min_count=len(columns))))
+    for category in CATEGORIES:
+        total, direct, reverse = (f"{category}_{suffix}" for suffix in ("total", "direct", "reverse"))
+        if {total, direct, reverse}.issubset(frame.columns):
+            summed = frame[[direct, reverse]].sum(axis=1, min_count=2)
+            operands.append((f"category_directions_{category}", "Оба", frame[total], summed))
     result=[]
     for key,direction,left,right in operands:
         valid=left.notna() & right.notna() & np.isfinite(left) & np.isfinite(right)

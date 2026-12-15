@@ -7,7 +7,8 @@ import pandas as pd
 
 from .palette import PALETTE, apply_plot_theme
 from .quality import CATEGORIES, PLOT_METRICS
-from .balance import balance_checks,CHECK_NAMES
+from .balance import CATEGORY_NAMES, CHECK_NAMES, balance_checks
+from .detectors import hourly_volume_practical_threshold
 
 BLUE, GRAY, RED, PURPLE = (PALETTE[k] for k in ("fact", "reference", "anomaly", "quality"))
 SLUGS = {
@@ -25,7 +26,6 @@ SLUGS = {
     "Некорректные или пустые измерения": "invalid-values",
     "Некорректные категории транспорта": "invalid-categories",
 }
-CATEGORY_NAMES = dict(zip(CATEGORIES, ["Легковые", "Малые грузовые", "Грузовые", "Большие грузовые", "Автопоезда", "Автобусы", "Мотоциклы"]))
 
 
 def metric_label(metric):
@@ -83,7 +83,7 @@ def make_axes(rows=1, cols=1, *, height=None):
 
 
 def finish(fig, diagnostic, title, *, note=""):
-    fig.suptitle(f"{diagnostic.section.strip()} · {diagnostic.date:%d.%m.%Y}\n{title}",
+    fig.suptitle(f"{diagnostic.section.strip()} · {diagnostic.date:%d.%m.%Y}\n{title}", parse_math=False,
                  fontsize=13, color=PALETTE["heading"], weight="medium")
     for ax in fig.axes:
         ax.grid(axis="y", alpha=.5)
@@ -115,11 +115,17 @@ def measured_line(ax, values, mask=None, *, label="Факт", colour=BLUE):
             ax.axvspan(h-.45,h+.45,color=RED,alpha=.07,lw=0)
 
 
-def reference_line(ax, diagnostic, metric, *, band=True):
-    refs=diagnostic.reference
-    ax.plot(range(24),refs[f"{metric}_expected"],color=GRAY,ls="--",label="Опорная медиана")
+def reference_line(ax, diagnostic, metric, *, band=True, minimum_gap=None):
+    refs = diagnostic.reference
+    expected = refs[f"{metric}_expected"]
+    ax.plot(range(24),expected,color=GRAY,ls="--",label="Опорная медиана")
     if band:
-        ax.fill_between(range(24),refs[f"{metric}_lower"],refs[f"{metric}_upper"],color=GRAY,alpha=.13,label="Диапазон детектора")
+        lower, upper = refs[f"{metric}_lower"], refs[f"{metric}_upper"]
+        if minimum_gap is not None:
+            lower = np.maximum(0, np.minimum(lower, expected - minimum_gap))
+            upper = np.maximum(upper, expected + minimum_gap)
+        label = "Диапазон по обоим порогам" if minimum_gap is not None else "Диапазон по Z"
+        ax.fill_between(range(24), lower, upper, color=GRAY, alpha=.13, label=label)
 
 
 def reference_note(d):
@@ -132,12 +138,14 @@ def plot_hourly_volume(d):
     metrics=list(dict.fromkeys(d.events["_metric"]))
     fig,axes=make_axes(len(metrics))
     for ax,metric in zip(axes[:,0],metrics):
-        reference_line(ax,d,metric)
-        measured_line(ax,d.day[metric],event_mask(d.events,metric))
+        gap = hourly_volume_practical_threshold(d.reference[f"{metric}_expected"], d.context.config)
+        reference_line(ax, d, metric, minimum_gap=gap)
+        measured_line(ax, d.day[metric].where(d.day.valid_volume), event_mask(d.events,metric))
         ax.set_title(metric_label(metric))
         hour_axis(ax,"авт./ч")
         ax.set_ylim(bottom=0)
-    return finish(fig,d,d.events["Тип аномалии"].iloc[0],note=reference_note(d))
+    return finish(fig, d, d.events["Тип аномалии"].iloc[0],
+                  note="Разрывы факта отмечают отсутствующие или непригодные часы. " + reference_note(d))
 
 
 def plot_daily_volume(d):
@@ -179,7 +187,8 @@ def plot_speed(d):
     fig,axes=make_axes(len(metrics),2)
     for row,metric in enumerate(metrics):
         mask=event_mask(d.events,metric)
-        fact=d.day[metric].where(d.day[metric.replace("speed_","vol_")]>0).to_numpy(float)
+        valid = d.day.valid_volume & d.day[metric.replace("speed_", "vol_")].gt(0)
+        fact = d.day[metric].where(valid).to_numpy(float)
         reference_line(axes[row,0],d,metric)
         measured_line(axes[row,0],fact,mask)
         axes[row,0].set_title(metric_label(metric))
@@ -198,12 +207,15 @@ def plot_speed_load(d):
     for col,speed_metric in enumerate(metrics):
         direction=speed_metric.split("_")[1]
         mask=event_mask(d.events,speed_metric)
+        volume_metric = f"vol_{direction}"
+        valid = d.day.valid_volume & d.day[volume_metric].gt(0)
         for row,(metric,unit,threshold) in enumerate([
             (speed_metric,"км/ч",d.context.config.jam_speed),
             (f"load_{direction}","%",d.context.config.jam_load),
-            (f"vol_{direction}","авт./ч",None),
+            (volume_metric,"авт./ч",None),
         ]):
-            measured_line(axes[row,col],d.day[metric],mask)
+            usable = d.day.valid_volume if metric == volume_metric else valid
+            measured_line(axes[row,col], d.day[metric].where(usable), mask)
             if threshold is not None:
                 axes[row,col].axhline(threshold,color=RED,ls=":",label=f"Порог {threshold:g} {unit}")
             axes[row,col].set_title(metric_label(metric))
@@ -235,7 +247,7 @@ def plot_balance(d):
     rows=[]
     for check in checks:
         for hour in np.flatnonzero(check.significant):
-            label="Сумма направлений" if check.key=="directions" else f"Сумма категорий, {check.direction.lower()}"
+            label = CHECK_NAMES[check.key]
             values=(float(check.declared.iloc[hour]),float(check.calculated.iloc[hour]),float(check.difference.iloc[hour]),float(check.tolerance.iloc[hour]))
             if rows and rows[-1]["key"]==check.key and rows[-1]["end"]==hour-1 and rows[-1]["values"]==values:
                 rows[-1]["end"]=hour
@@ -317,17 +329,22 @@ def plot_flatline(d):
 def plot_invalid(d):
     metrics=list(dict.fromkeys(d.events["_metric"]))
     if d.events["Тип аномалии"].iloc[0]=="Некорректные категории транспорта":
-        metrics=[c for c in d.raw if any(c.startswith(category+"_") for category in CATEGORIES)
-                 and ((~np.isfinite(d.raw[c])) | d.raw[c].lt(0) | d.raw[c].mod(1).ne(0)).any()]
+        metrics = [c for c in d.raw if any(c.startswith(category + "_") for category in CATEGORIES)
+                   and (d.day.observed & d.day[c].isna()).any()]
     fig,axes=make_axes(len(metrics))
     for ax,metric in zip(axes[:,0],metrics):
-        measured_line(ax,d.raw[metric],label="Исходные числовые значения")
+        raw = d.raw[metric]
+        upper = 250 if metric.startswith("speed_") else 100 if metric.startswith("load_") else d.context.config.limits.max_hourly_count
+        visible = raw.abs().le(upper * 2)
+        measured_line(ax,raw.where(visible),label="Исходные числовые значения")
         clean=d.day[metric]
         invalid=d.day.observed & clean.isna()
         for h in np.flatnonzero(invalid):
             ax.axvspan(h-.45,h+.45,color=PURPLE,alpha=.15)
-            if not np.isfinite(d.raw[metric].iloc[h]):
+            if not np.isfinite(raw.iloc[h]):
                 ax.text(h,.05,"нет\nзначения",transform=ax.get_xaxis_transform(),ha="center",fontsize=8)
+            elif not visible.iloc[h]:
+                ax.text(h,.95,f"{raw.iloc[h]:.3g}",transform=ax.get_xaxis_transform(),ha="center",va="top",fontsize=8)
         ax.set_title(metric_label(metric))
         hour_axis(ax,"км/ч" if metric.startswith("speed_") else "%" if metric.startswith("load_") else "авт.")
     return finish(fig,d,d.events["Тип аномалии"].iloc[0],note="Фиолетовым отмечены поля, исключённые при проверке диапазона или наличия измерения. Непригодные числа показаны как исходные; нечисловые значения остаются пропусками.")

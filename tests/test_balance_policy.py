@@ -1,5 +1,6 @@
 """Boundary tests for tolerances, repeated bias and review priorities."""
 import unittest
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -9,11 +10,20 @@ from traffic_analyzer.balance import balance_checks,monthly_balance_summary,syst
 from traffic_analyzer.models import AnalysisConfig
 from traffic_analyzer.quality import prepare_data
 from traffic_analyzer.events import TrafficEvent,event_frame
-from traffic_analyzer.priorities import CHECK,FIRST,promote_correlated_events
+from traffic_analyzer.priorities import CHECK, FIRST, SPEED_EVIDENCE, annotate_speed_evidence
 from traffic_analyzer.report_views import monthly_events_view
 
 
 class BalancePolicyTests(unittest.TestCase):
+    def test_category_count_is_reconciled_across_directions(self):
+        frame = sample(days=1)
+        frame.loc[3, "cars_total"] -= 25
+        frame.loc[3, "large_trucks_total"] += 25
+        checks = {check.key: check for check in balance_checks(frame)}
+        self.assertFalse(checks["categories_total"].significant.iloc[3])
+        self.assertTrue(checks["category_directions_large_trucks"].significant.iloc[3])
+        self.assertFalse(prepare_data(frame).hourly.loc[3, "valid_volume"])
+
     def test_absolute_and_relative_boundaries_are_inclusive(self):
         frame=sample(days=1)
         frame.loc[0,["vol_total","vol_direct","vol_reverse"]]=[1000,490,490]
@@ -98,25 +108,28 @@ class BalancePolicyTests(unittest.TestCase):
             stats=monthly_balance_summary(prepared.balance_details,config)
             self.assertTrue(systematic_balance_events(prepared.balance_details,stats,config).empty)
 
-    def test_event_priority_follows_strength_duration_and_independent_evidence(self):
-        def event(metric,start,end,value,expected,score):
-            return TrafficEvent("test",pd.Timestamp(start),pd.Timestamp(end),"Трафик","Нетипично низкая скорость" if metric.startswith("speed") else "Часовой спад интенсивности",metric=metric,direction="Прямое",value=value,expected=expected,score=score,reference_days=8)
-        weak=event("vol_direct","2020-01-01 07:00","2020-01-01 07:00",60,100,3.6)
-        self.assertEqual(weak.record()["Уровень"],CHECK)
-        strong=event("speed_direct","2020-01-01 07:00","2020-01-01 07:00",30,80,6.2)
-        self.assertEqual(strong.record()["Уровень"],FIRST)
-        mild_speed=event("speed_direct","2020-01-01 07:00","2020-01-01 07:00",60,80,3.6)
-        promoted=promote_correlated_events(event_frame([weak,mild_speed]))
-        self.assertEqual(set(promoted["Уровень"]),{FIRST})
-        same_family=promote_correlated_events(event_frame([weak,weak]))
-        self.assertEqual(set(same_family["Уровень"]),{CHECK})
+    def test_only_detected_hourly_drops_get_first_traffic_priority(self):
+        hour = pd.Timestamp("2020-01-01 07:00")
+        drop = TrafficEvent("test", hour, hour, "Трафик", "Часовой спад интенсивности", score=3.6)
+        spike = replace(drop, kind="Часовой всплеск интенсивности", score=8, severity="Высокий")
+        speed = replace(spike, kind="Нетипично низкая скорость", metric="speed_direct", direction="Прямое")
+        events = annotate_speed_evidence(event_frame([drop, spike, speed])).set_index("Тип аномалии")
+        self.assertEqual(events.loc[drop.kind, "Уровень"], FIRST)
+        self.assertIn("Прямое 07:00–07:59", events.loc[drop.kind, SPEED_EVIDENCE])
+        self.assertEqual(events.loc[spike.kind, "Уровень"], CHECK)
+        self.assertEqual(events.loc[speed.kind, "Уровень"], CHECK)
 
-    def test_promoting_requires_time_and_direction_overlap(self):
-        base=dict(section="test",category="Трафик",value=60,expected=100,score=3.6,reference_days=8)
-        a=TrafficEvent(start=pd.Timestamp("2020-01-01 07:00"),end=pd.Timestamp("2020-01-01 07:00"),kind="Часовой спад интенсивности",metric="vol_direct",direction="Прямое",**base)
-        b=TrafficEvent(start=pd.Timestamp("2020-01-01 09:00"),end=pd.Timestamp("2020-01-01 09:00"),kind="Нетипично низкая скорость",metric="speed_direct",direction="Прямое",**base)
-        frame=promote_correlated_events(event_frame([a,b]))
-        self.assertEqual(set(frame["Уровень"]),{CHECK})
+    def test_speed_evidence_requires_same_section_and_intersection(self):
+        hour = pd.Timestamp("2020-01-01 07:00")
+        drop = TrafficEvent("test", hour, hour, "Трафик", "Часовой спад интенсивности",
+                            metric="vol_direct", direction="Прямое")
+        speed = replace(drop, kind="Нетипично низкая скорость", metric="speed_direct")
+        for other in (replace(speed, section="other"),
+                      replace(speed, start=hour + pd.Timedelta(hours=1), end=hour + pd.Timedelta(hours=1)),
+                      replace(speed, direction="Обратное", metric="speed_reverse")):
+            with self.subTest(other=other):
+                events = annotate_speed_evidence(event_frame([drop, other]))
+                self.assertTrue(events[SPEED_EVIDENCE].isna().all())
 
 
 if __name__=="__main__":

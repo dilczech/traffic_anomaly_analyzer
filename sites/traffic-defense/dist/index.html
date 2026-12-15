@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Понятный разбор того, как анализатор дорожного трафика проверяет данные и отбирает аномалии.">
+  <title>Как анализатор находит спад трафика</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f4f6f7;
+      --white: #fff;
+      --ink: #172941;
+      --muted: #4c607a;
+      --line: #cdd8e2;
+      --blue: #133fa4;
+      --blue-soft: #dce8fb;
+      --warm: #ffcf52;
+      --red: #a93224;
+      --red-soft: #fce9e4;
+      --green: #245c43;
+      --green-soft: #e2f1e7;
+      --page: 76rem;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-padding-top: 1.25rem; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font: 1rem/1.58 "Aptos", "Segoe UI", "Arial", sans-serif;
+    }
+    a { color: var(--blue); text-underline-offset: .22em; }
+    a:hover { text-decoration-thickness: .14em; }
+    :focus-visible { outline: .2rem solid var(--blue); outline-offset: .23rem; }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    p { margin: 0 0 1rem; }
+    h1, h2, h3 { margin: 0; line-height: 1.04; letter-spacing: -.042em; }
+    h1 { font-size: clamp(2.85rem, 5.7vw, 5.35rem); font-weight: 760; }
+    h2 { font-size: clamp(2.1rem, 4vw, 3.75rem); font-weight: 730; }
+    h3 { font-size: 1.29rem; }
+    small { font-size: .875rem; }
+    .wrap { width: min(var(--page), calc(100% - 3.5rem)); margin-inline: auto; }
+    .skip { position: absolute; z-index: 4; left: 1rem; top: 1rem; padding: .5rem; background: var(--white); transform: translateY(-180%); }
+    .skip:focus { transform: none; }
+    .top { border-bottom: 1px solid var(--line); }
+    .top-inner { display: flex; align-items: center; justify-content: space-between; gap: .75rem 1.5rem; min-height: 4.4rem; }
+    .brand { display: inline-flex; align-items: center; gap: .65rem; color: var(--ink); font-size: .95rem; font-weight: 710; text-decoration: none; }
+    .brand-mark {
+      display: inline-block;
+      width: 1.45rem;
+      height: 1.45rem;
+      flex: 0 0 auto;
+      border-radius: .24rem;
+      background: linear-gradient(90deg, transparent 39%, var(--paper) 39% 61%, transparent 61%), var(--blue);
+      transform: skewX(-12deg);
+    }
+    nav { display: flex; flex-wrap: wrap; gap: .42rem 1.5rem; }
+    nav a { color: var(--ink); font-weight: 600; font-size: .91rem; text-decoration: none; }
+    nav a:hover { color: var(--blue); text-decoration: underline; }
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(17rem, .81fr) minmax(0, 1.19fr);
+      gap: clamp(1.75rem, 5.1vw, 5.1rem);
+      align-items: start;
+      padding-block: clamp(3rem, 7.6vw, 6.6rem) clamp(3.2rem, 7vw, 6rem);
+    }
+    .hero-copy { padding-top: clamp(0rem, 1.7vw, 1.75rem); }
+    .kicker { display: inline-block; margin-bottom: 1.5rem; padding-bottom: .28rem; border-bottom: .22rem solid var(--warm); font-weight: 700; }
+    .hero-copy p { margin-top: 1.55rem; max-width: 34ch; font-size: 1.18rem; color: var(--muted); }
+    .hero-link { display: inline-block; margin-top: .5rem; font-weight: 700; }
+    .lab {
+      min-width: 0;
+      margin: 0;
+      background: var(--white);
+      border: 1px solid var(--line);
+      border-top: .48rem solid var(--blue);
+      border-radius: .55rem;
+      padding: clamp(1rem, 2.4vw, 1.7rem);
+      box-shadow: 0 1rem 2.5rem -2rem #28446485;
+    }
+    .lab figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .4rem 1rem; margin-bottom: .8rem; }
+    .lab figcaption strong { font-size: 1.3rem; letter-spacing: -.025em; }
+    .lab figcaption small, .muted { color: var(--muted); }
+    .presets { display: flex; flex-wrap: wrap; gap: .42rem; }
+    .chip {
+      padding: .35rem .62rem;
+      background: var(--white);
+      color: var(--ink);
+      border: 1px solid #aebdd0;
+      border-radius: .26rem;
+      font-size: .9rem;
+      font-weight: 630;
+    }
+    .chip[aria-pressed="true"] { background: var(--blue); color: var(--white); border-color: var(--blue); }
+    .chip:hover:not([aria-pressed="true"]) { background: var(--blue-soft); }
+    .chart { width: 100%; height: 13.45rem; display: block; margin-top: .68rem; }
+    .chart-key { display: flex; flex-wrap: wrap; gap: .22rem 1rem; color: var(--muted); font-size: .875rem; margin: .15rem 0 .7rem; }
+    .chart-key span { display: inline-flex; align-items: center; gap: .4rem; }
+    .chart-key i { width: 1.25rem; height: .17rem; background: var(--blue); }
+    .chart-key .dash { background: repeating-linear-gradient(90deg, #64768f 0 5px, transparent 5px 8px); }
+    .chart-key .threshold { background: #d7a93e; }
+    .control { border-top: 1px solid var(--line); padding-top: .6rem; }
+    .control label { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .25rem .6rem; font-size: .94rem; font-weight: 650; }
+    output { color: var(--blue); font-variant-numeric: tabular-nums; }
+    input[type="range"] { width: 100%; min-height: 1.6rem; margin: .18rem 0 .45rem; accent-color: var(--blue); }
+    .checks { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+    .check { display: grid; gap: .18rem; align-content: start; padding: .52rem .7rem; border: 1px solid var(--line); background: var(--paper); border-radius: .24rem; font-size: .875rem; }
+    .check strong { font-size: .92rem; }
+    .check[data-state="pass"] { background: var(--green-soft); color: var(--green); border-color: #b7d5c3; }
+    .check[data-state="fail"] { background: var(--red-soft); color: var(--red); border-color: #edc0b5; }
+    .verdict { display: block; margin-top: .65rem; padding: .64rem .8rem; border-left: .3rem solid var(--blue); background: var(--blue-soft); border-radius: 0 .24rem .24rem 0; }
+    .verdict strong { display: block; line-height: 1.2; }
+    .verdict span { display: block; margin-top: .26rem; font-size: .9rem; }
+    .verdict[data-state="drop"] { background: var(--red-soft); border-left-color: var(--red); }
+    .section { border-top: 1px solid var(--line); padding-block: clamp(3.25rem, 7vw, 6rem); }
+    .section-head { margin-bottom: 1.7rem; }
+    .section-head p { margin-top: .85rem; max-width: 62ch; color: var(--muted); }
+    .steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1.65rem; padding: 0; margin: 0; list-style: none; }
+    .step { border-top: .22rem solid var(--blue); padding-top: .83rem; }
+    .step-no { display: inline-block; min-width: 1.85rem; padding: .03rem .42rem; margin-bottom: .7rem; background: var(--blue); color: var(--white); text-align: center; font-weight: 750; border-radius: .2rem; }
+    .step p { margin: .55rem 0 0; color: var(--muted); max-width: 32ch; }
+    .report { background: var(--white); }
+    .report-grid { display: grid; grid-template-columns: minmax(15rem, 1fr) minmax(0, 1.6fr); gap: 2rem 3.5rem; align-items: start; }
+    .report-copy p { margin-top: .9rem; max-width: 36ch; color: var(--muted); }
+    .report-copy p:last-child { margin-bottom: 0; }
+    .report-demo { min-width: 0; border-top: .32rem solid var(--warm); padding-top: .9rem; }
+    .report-demo .presets { margin-bottom: .75rem; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    caption { text-align: left; color: var(--muted); font-size: .88rem; margin-bottom: .35rem; }
+    th { padding: .6rem .5rem; border-bottom: .13rem solid var(--blue); }
+    td { padding: .68rem .5rem; border-bottom: 1px solid var(--line); }
+    th, td { vertical-align: top; }
+    td.value { color: var(--red); font-weight: 740; font-variant-numeric: tabular-nums; }
+    .report-demo > p { margin: .72rem 0 0; font-size: .91rem; color: var(--muted); }
+    .defense { display: grid; grid-template-columns: minmax(15rem, .8fr) minmax(0, 1.2fr); gap: 2.4rem 4rem; }
+    blockquote { margin: 1.15rem 0 0; background: var(--blue); color: var(--white); border-left: .38rem solid var(--warm); padding: 1.25rem 1.45rem; border-radius: 0 .35rem .35rem 0; font-size: 1.09rem; }
+    details { border-bottom: 1px solid var(--line); }
+    details:first-child { border-top: 1px solid var(--line); }
+    summary { cursor: pointer; padding: .85rem .3rem; font-weight: 720; }
+    details p { padding: 0 .3rem; color: var(--muted); max-width: 69ch; }
+    footer { border-top: 1px solid var(--line); padding-block: 1.05rem 1.4rem; font-size: .9rem; color: var(--muted); }
+
+    @media (max-width: 56rem) {
+      .hero { grid-template-columns: 1fr; gap: 2rem; }
+      .hero-copy p { max-width: 50ch; }
+      .lab { width: 100%; }
+      .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .report-grid, .defense { grid-template-columns: 1fr; }
+      .report-copy p { max-width: 64ch; }
+    }
+    @media (max-width: 32rem) {
+      .wrap { width: calc(100% - 1.75rem); }
+      .top-inner { flex-wrap: wrap; padding-block: .8rem; }
+      nav { gap: .4rem .9rem; }
+      nav a { font-size: .875rem; }
+      .chart { height: 11.6rem; }
+      .steps { grid-template-columns: 1fr; gap: 1.15rem; }
+      .step p { max-width: none; }
+      td, th { padding-inline: .35rem; font-size: .88rem; }
+      .checks { grid-template-columns: 1fr; }
+    }
+    @media print {
+      body, .report { background: white; }
+      .wrap { width: 100%; }
+      nav, .hero-link, .control, .presets, footer { display: none; }
+      .hero, .report-grid, .defense { display: block; }
+      .hero, .section { padding-block: 1rem; }
+      .lab, blockquote, .step { break-inside: avoid; }
+      h1 { font-size: 2.6rem; }
+      h2 { font-size: 1.8rem; }
+      blockquote { color: var(--ink); background: white; }
+    }
+  </style>
+</head>
+<body id="top">
+  <a class="skip" href="#main">К основному содержанию</a>
+  <header class="top">
+    <div class="wrap top-inner">
+      <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true"></span>Анализатор трафика</a>
+      <nav aria-label="Разделы сайта">
+        <a href="#demo">Демонстрация</a>
+        <a href="#workflow">Алгоритм</a>
+        <a href="#report">Отчёт</a>
+        <a href="#defense">К защите</a>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+    <section class="wrap hero" aria-labelledby="main-title">
+      <div class="hero-copy">
+        <span class="kicker">Разбор к защите</span>
+        <h1 id="main-title">Как анализатор находит спад трафика</h1>
+        <p>Программа сравнивает каждый участок с его историей. Она отмечает часы, когда поток отклонился достаточно сильно, и собирает их в очередь проверки.</p>
+        <a class="hero-link" href="#workflow">Посмотреть весь алгоритм</a>
+      </div>
+      <figure class="lab" id="demo">
+        <figcaption><strong>Проверим час 08:00</strong><small>Учебные данные</small></figcaption>
+        <div class="presets" role="group" aria-label="Примеры для демонстрации">
+          <button type="button" class="chip" data-example="drop" aria-pressed="true">Резкий спад</button>
+          <button type="button" class="chip" data-example="ordinary" aria-pressed="false">Обычный час</button>
+          <button type="button" class="chip" data-example="spread" aria-pressed="false">Большой разброс</button>
+          <button type="button" class="chip" data-example="missing" aria-pressed="false">Пропуск</button>
+        </div>
+        <canvas class="chart" id="flow-chart" role="img" aria-label="Почасовой профиль учебного участка. Числа для 08:00 приведены под графиком."></canvas>
+        <div class="chart-key" aria-hidden="true">
+          <span><i></i> Факт</span><span><i class="dash"></i> Норма</span><span><i class="threshold"></i> Граница спада</span>
+        </div>
+        <div class="control">
+          <label for="flow">Машин с 08:00 до 08:59 <output id="fact" for="flow">520</output></label>
+          <input id="flow" type="range" min="0" max="1200" value="520" step="10">
+        </div>
+        <div class="checks">
+          <div class="check" id="size-check"><strong>Размер спада</strong><span>480 машин при пороге 350</span></div>
+          <div class="check" id="z-check"><strong>Отклонение от обычного разброса</strong><span>Z = −4,8 при пороге −3,5</span></div>
+        </div>
+        <div class="verdict" id="verdict" data-state="drop" aria-live="polite">
+          <strong>Спад попадёт в «Первую проверку»</strong><span>Факт 520, норма 1 000. Обе проверки сработали.</span>
+        </div>
+        <noscript><p>Для смены сценариев включите JavaScript. Выше показан пример резкого спада.</p></noscript>
+      </figure>
+    </section>
+
+    <section class="section" id="workflow" aria-labelledby="workflow-title">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="workflow-title">От файла к отчёту</h2>
+          <p>На входе почасовой Excel. На выходе таблица с интервалами, направлениями и причинами срабатывания.</p>
+        </div>
+        <ol class="steps">
+          <li class="step"><span class="step-no" aria-hidden="true">1</span><h3>Читаем и проверяем</h3><p>Берём участок, час, поток по направлениям, скорость и загрузку. Отмечаем пропуски, подозрительные серии и существенные расхождения в подсчёте.</p></li>
+          <li class="step"><span class="step-no" aria-hidden="true">2</span><h3>Считаем норму</h3><p>Для понедельника в 08:00 берём этот же час других понедельников на том же участке. Медиана показывает типичное число машин.</p></li>
+          <li class="step"><span class="step-no" aria-hidden="true">3</span><h3>Проверяем отклонение</h3><p>Для часового спада нужно пройти два порога. Снижение должно быть заметным в машинах и процентах, а также сильным по меркам обычного разброса.</p></li>
+          <li class="step"><span class="step-no" aria-hidden="true">4</span><h3>Собираем события</h3><p>Соседние и пересекающиеся часы спада на участке за один день собираем в строку Excel. На графике выделяем часы по направлениям.</p></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section report" id="report" aria-labelledby="report-title">
+      <div class="wrap report-grid">
+        <div class="report-copy">
+          <h2 id="report-title">Один интервал в «Первой проверке»</h2>
+          <p>Общий поток и направления могут сработать в одни и те же часы. В итоговой строке виден общий интервал, а детали сохраняют время и цифры каждого сигнала.</p>
+          <p>Сначала смотрим спады со снижением скорости, затем спады от двух часов, затем одночасовые. Внутри каждой группы сначала идут более сильные спады.</p>
+        </div>
+        <div class="report-demo">
+          <div class="presets" role="group" aria-label="Вид строк отчёта">
+            <button type="button" class="chip" data-report="signals" aria-pressed="false">Сигналы по направлениям</button>
+            <button type="button" class="chip" data-report="grouped" aria-pressed="true">Строка для проверки</button>
+          </div>
+          <table>
+            <caption>Учебный пример, один участок</caption>
+            <thead><tr><th scope="col">Интервал</th><th scope="col">Что отмечено</th><th scope="col">Спад</th></tr></thead>
+            <tbody id="report-rows">
+              <tr><td>08:00–09:59</td><td>Общий поток и оба направления</td><td class="value">до −52,7%</td></tr>
+            </tbody>
+          </table>
+          <p id="report-note" aria-live="polite">В 08:00–08:59 также снизилась скорость в прямом направлении. Эта строка поднимется в очереди.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="defense" aria-labelledby="defense-title">
+      <div class="wrap defense">
+        <div>
+          <h2 id="defense-title">Что сказать на защите</h2>
+          <blockquote>Сначала мы проверяем качество измерений. Затем сравниваем каждый час с таким же часом похожих дней на этом участке. Если спад большой и выходит за обычный разброс, программа отмечает его на графике и поднимает в отчёте. Специалист видит, где и когда проверить ситуацию.</blockquote>
+        </div>
+        <div>
+          <details open>
+            <summary>Что такое Z?</summary>
+            <p>Z показывает, во сколько раз разница между фактом и нормой больше обычного разброса. Если норма 1 000, факт 520, а разброс 100 машин, то Z равен −4,8. Для спада нужно Z ≤ −3,5 и снижение как минимум на 35% от нормы или 50 машин за час, берём больший порог.</p>
+          </details>
+          <details>
+            <summary>Какие дни считаются похожими?</summary>
+            <p>Для ежедневного отчёта ищем полные пригодные дни того же дня недели за предыдущие 84 дня. Если опорных дней меньше шести, расширяем поиск до 112 дней. При нехватке истории сравнение с нормой недоступно. Медиана помогает одному необычному дню меньше влиять на расчёт. Архивный режим может использовать дни по обе стороны от проверяемой даты.</p>
+          </details>
+          <details>
+            <summary>Что происходит, если датчик пропустил час?</summary>
+            <p>Час получает отметку качества данных. Сравнение потока для него пропускается. Записанный ноль хранится отдельно от отсутствующего показания.</p>
+          </details>
+          <details>
+            <summary>Что ещё проверяет код?</summary>
+            <p>Кроме часовых спадов и всплесков, код проверяет скорость, объём и форму профиля за полные сутки. В архивном отчёте также ищет длительные изменения потока и сравнивает один и тот же пригодный месяц между годами.</p>
+          </details>
+          <details>
+            <summary>Как понять, было ли ДТП?</summary>
+            <p>Спад вместе со снижением скорости даёт повод проверить участок. Причину подтверждают по журналу происшествий и дорожных работ. Погода тоже может объяснить изменение потока.</p>
+          </details>
+          <details>
+            <summary>Где это в коде?</summary>
+            <p><code>parser.py</code> читает Excel, <code>quality.py</code> проверяет измерения, <code>baseline.py</code> считает норму. <code>detectors.py</code> находит отклонения, <code>priorities.py</code> собирает очередь, <code>reporting.py</code> и <code>plots.py</code> формируют результаты.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer><div class="wrap">Примеры на сайте учебные. Они показывают правила, по которым работает анализатор.</div></footer>
+  <script>
+    const examples = {
+      drop: { count: 520, peers: [920, 950, 980, 1020, 1050, 1080] },
+      ordinary: { count: 880, peers: [920, 950, 980, 1020, 1050, 1080] },
+      spread: { count: 620, peers: [800, 900, 950, 1050, 1100, 1200] },
+      missing: { count: null, peers: [920, 950, 980, 1020, 1050, 1080] },
+    };
+    const colors = {
+      grid: "#dce4ec", text: "#4c607a", norm: "#64768f",
+      fact: "#133fa4", drop: "#a93224", limit: "#9b6b0d",
+    };
+    const flow = document.querySelector("#flow");
+    const factLabel = document.querySelector("#fact");
+    const canvas = document.querySelector("#flow-chart");
+    const sizeCheck = document.querySelector("#size-check");
+    const zCheck = document.querySelector("#z-check");
+    const verdict = document.querySelector("#verdict");
+    const exampleButtons = Array.from(document.querySelectorAll("[data-example]"));
+    const reportButtons = Array.from(document.querySelectorAll("[data-report]"));
+    const integer = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
+    const fraction = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
+    const ratio = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+    let activeExample = examples.drop;
+    let fact = activeExample.count;
+
+    function median(values) {
+      const sorted = [...values].sort((a, b) => a - b);
+      const middle = Math.floor(sorted.length / 2);
+      return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+    }
+
+    function assess(count, peers) {
+      const norm = median(peers);
+      const mad = median(peers.map(value => Math.abs(value - norm)));
+      const sigma = Math.max(1.4826 * mad, .10 * Math.abs(norm), 20);
+      const practical = Math.max(.35 * Math.abs(norm), 50);
+      const boundary = Math.max(0, norm - Math.max(3.5 * sigma, practical));
+      if (count === null) return { norm, sigma, practical, boundary, missing: true };
+      const drop = norm - count;
+      const z = -drop / sigma;
+      const sizePassed = drop >= practical;
+      const zPassed = z <= -3.5;
+      return { norm, sigma, practical, boundary, drop, z, sizePassed, zPassed, flagged: sizePassed && zPassed };
+    }
+
+    function drawChart(assessment) {
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      const scale = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(width * scale);
+      canvas.height = Math.round(height * scale);
+      const context = canvas.getContext("2d");
+      context.scale(scale, scale);
+      const margin = { top: 21, right: 21, bottom: 24, left: 47 };
+      const norms = [420, 740, assessment.norm, 1050, 1100, 1030, 1010, 1090, 1160];
+      const facts = [450, 764, fact, 1010, 1090, 1060, 984, 1056, 1128];
+      const target = 2;
+      const end = height - margin.bottom;
+      const spacing = (width - margin.left - margin.right) / (norms.length - 1);
+      const x = index => margin.left + index * spacing;
+      const y = value => end - (value / 1350) * (end - margin.top);
+
+      context.fillStyle = assessment.flagged ? "#fce9e4" : "#fff3ce";
+      context.fillRect(x(target) - spacing * .37, margin.top, spacing * .74, end - margin.top);
+      context.font = "12px Aptos, Segoe UI, sans-serif";
+      context.fillStyle = colors.text;
+      context.textAlign = "left";
+      context.fillText("авт./ч", 0, 13);
+      context.textAlign = "right";
+      context.textBaseline = "middle";
+      for (const tick of [0, 400, 800, 1200]) {
+        const tickY = y(tick);
+        context.fillText(integer.format(tick), margin.left - 7, tickY);
+        context.strokeStyle = colors.grid;
+        context.lineWidth = 1;
+        context.beginPath();
+        context.moveTo(margin.left, tickY);
+        context.lineTo(width - margin.right, tickY);
+        context.stroke();
+      }
+
+      function line(values, color, dash = []) {
+        context.beginPath();
+        let started = false;
+        values.forEach((value, index) => {
+          if (value === null) {
+            started = false;
+            return;
+          }
+          if (started) context.lineTo(x(index), y(value));
+          else context.moveTo(x(index), y(value));
+          started = true;
+        });
+        context.setLineDash(dash);
+        context.strokeStyle = color;
+        context.lineWidth = 2;
+        context.lineJoin = "round";
+        context.lineCap = "round";
+        context.stroke();
+        context.setLineDash([]);
+      }
+
+      line(norms, colors.norm, [5, 5]);
+      line(norms.map((norm, index) => index === target ? assessment.boundary : norm * .65), colors.limit, [2, 4]);
+      line(facts, colors.fact);
+      if (fact !== null) {
+        context.beginPath();
+        context.arc(x(target), y(fact), 5, 0, Math.PI * 2);
+        context.fillStyle = assessment.flagged ? colors.drop : colors.fact;
+        context.fill();
+        context.lineWidth = 1.5;
+        context.strokeStyle = "#fff";
+        context.stroke();
+      }
+      context.textAlign = "center";
+      context.fillStyle = colors.text;
+      for (const index of width < 420 ? [0, 2, 4, 6, 8] : [0, 1, 2, 3, 4, 5, 6, 7, 8]) {
+        context.fillText(String(index + 6).padStart(2, "0") + ":00", x(index), end + 14);
+      }
+    }
+
+    function update() {
+      const assessment = assess(fact, activeExample.peers);
+      const sizeText = sizeCheck.querySelector("span");
+      const zText = zCheck.querySelector("span");
+      const title = verdict.querySelector("strong");
+      const description = verdict.querySelector("span");
+      factLabel.textContent = fact === null ? "Нет записи" : integer.format(fact);
+      flow.disabled = assessment.missing === true;
+      flow.setAttribute("aria-valuetext", fact === null ? "Нет записи" : integer.format(fact) + " машин");
+      if (assessment.missing) {
+        sizeCheck.dataset.state = "";
+        zCheck.dataset.state = "";
+        sizeText.textContent = "Нет измеренного потока";
+        zText.textContent = "Отклонение не рассчитано";
+        verdict.dataset.state = "quality";
+        title.textContent = "Отметка в «Качестве данных»";
+        description.textContent = "Запись за 08:00 отсутствует. По этому часу нельзя судить о спаде.";
+      } else {
+        const magnitude = assessment.drop >= 0
+          ? integer.format(assessment.drop) + " машин"
+          : "Рост на " + integer.format(-assessment.drop) + " машин";
+        sizeCheck.dataset.state = assessment.sizePassed ? "pass" : "fail";
+        zCheck.dataset.state = assessment.zPassed ? "pass" : "fail";
+        sizeText.textContent = magnitude + " · порог " + integer.format(assessment.practical) +
+          " · " + (assessment.sizePassed ? "пройден" : "не пройден");
+        zText.textContent = "Z = " + ratio.format(assessment.z) + " · порог −3,5 · " +
+          (assessment.zPassed ? "пройден" : "не пройден");
+        verdict.dataset.state = assessment.flagged ? "drop" : "ordinary";
+        title.textContent = assessment.flagged
+          ? "Спад попадёт в «Первую проверку»"
+          : "Час не попал в список спадов";
+        description.textContent = "Факт " + integer.format(fact) + ", норма " + integer.format(assessment.norm) +
+          ", обычный разброс " + fraction.format(assessment.sigma) + " авт./ч.";
+      }
+      drawChart(assessment);
+    }
+
+    exampleButtons.forEach(button => button.addEventListener("click", () => {
+      activeExample = examples[button.dataset.example];
+      fact = activeExample.count;
+      if (fact !== null) flow.value = fact;
+      exampleButtons.forEach(option => option.setAttribute("aria-pressed", String(option === button)));
+      update();
+    }));
+
+    flow.addEventListener("input", () => {
+      fact = flow.valueAsNumber;
+      exampleButtons.forEach(button => button.setAttribute("aria-pressed", "false"));
+      update();
+    });
+
+    const signals = [
+      ["08:00–09:59", "Общий поток", "−48,3%"],
+      ["08:00–08:59", "Прямое направление", "−50,0%"],
+      ["09:00–09:59", "Обратное направление", "−52,7%"],
+    ];
+    const grouped = [["08:00–09:59", "Общий поток и оба направления", "до −52,7%"]];
+    const reportRows = document.querySelector("#report-rows");
+    const reportNote = document.querySelector("#report-note");
+
+    reportButtons.forEach(button => button.addEventListener("click", () => {
+      const showSignals = button.dataset.report === "signals";
+      reportButtons.forEach(option => option.setAttribute("aria-pressed", String(option === button)));
+      const rows = (showSignals ? signals : grouped).map(values => {
+        const row = document.createElement("tr");
+        values.forEach((value, index) => {
+          const cell = row.insertCell();
+          cell.textContent = value;
+          if (index === 2) cell.className = "value";
+        });
+        return row;
+      });
+      reportRows.replaceChildren(...rows);
+      reportNote.textContent = showSignals
+        ? "Три сигнала по одному участку перекрываются по времени."
+        : "В 08:00–08:59 также снизилась скорость в прямом направлении. Эта строка поднимется в очереди.";
+    }));
+
+    new ResizeObserver(() => drawChart(assess(fact, activeExample.peers))).observe(canvas);
+    update();
+  </script>
+</body>
+</html>

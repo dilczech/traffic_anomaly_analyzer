@@ -1,7 +1,10 @@
 """Application pipeline independent of command-line argument parsing."""
+import json
 import logging
 from collections.abc import Iterable
+from itertools import islice
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import BadZipFile
 from xml.etree.ElementTree import ParseError
 
@@ -9,6 +12,7 @@ import pandas as pd
 from openpyxl.utils.exceptions import InvalidFileException
 
 from .detectors import detect_daily_anomalies, detect_monthly_anomalies, detect_regime_changes
+from .events import event_frame
 from .baseline import build_context
 from .quality import prepare_data
 from .models import AnalysisConfig, AnalysisError, AnalysisResult, SourceIssue
@@ -24,15 +28,23 @@ logger = logging.getLogger(__name__)
 def run_analysis(sources: Iterable[FileSource], config: AnalysisConfig) -> AnalysisResult:
     frames = []
     issues = []
-    for source in sources:
+    limits = config.limits
+    batch = list(islice(sources, limits.max_files + 1))
+    if len(batch) > limits.max_files:
+        raise AnalysisError("Превышен лимит количества входных файлов.")
+    records_read = 0
+    for source in batch:
         logger.info("Чтение %s", source.name)
         try:
             with source.materialize() as path:
-                frame = parse_traffic_excel(path)
+                frame = parse_traffic_excel(path, limits=limits)
         except (InputValidationError, OSError, BadZipFile, InvalidFileException, ParseError) as exc:
             issues.append(SourceIssue(source.name, str(exc)))
             logger.warning("Пропущен %s: %s", source.name, exc)
             continue
+        records_read += len(frame)
+        if records_read > limits.max_records:
+            raise AnalysisError("Превышен лимит почасовых записей задания.")
         frames.append(frame)
 
     if not frames:
@@ -40,52 +52,65 @@ def run_analysis(sources: Iterable[FileSource], config: AnalysisConfig) -> Analy
         raise AnalysisError("Нет пригодных данных для анализа." + (f" {details}" if details else ""))
 
     data = pd.concat(frames, ignore_index=True)
-    if data.duplicated(["road_section", "timestamp"]).any():
+    if config.daily_date is None and data.duplicated(["road_section", "timestamp"]).any():
         raise AnalysisError(
             "Найдены повторяющиеся записи «участок + время». "
             "Уберите перекрывающиеся выгрузки или разрешите конфликты перед анализом."
         )
     try:
         prepared = prepare_data(data, config=config)
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise AnalysisError(str(exc)) from exc
     logger.info("Расчёт общей нормы по сопоставимым дням")
     context = build_context(prepared, config)
     daily = detect_daily_anomalies(context)
-    monthly = detect_monthly_anomalies(context)
-    audit=monthly_balance_summary(prepared.balance_details,config)
-    persistent=systematic_balance_events(prepared.balance_details,audit,config)
-    if not persistent.empty:
-        monthly=pd.DataFrame(monthly.to_dict("records")+persistent.to_dict("records"),columns=monthly.columns)
-    regimes = detect_regime_changes(context)
+    monthly = regimes = persistent = event_frame([])
+    if config.daily_date is None:
+        monthly = detect_monthly_anomalies(context)
+        audit = monthly_balance_summary(prepared.balance_details, config)
+        persistent = systematic_balance_events(prepared.balance_details, audit, config)
+        if not persistent.empty:
+            monthly = pd.DataFrame(monthly.to_dict("records") + persistent.to_dict("records"), columns=monthly.columns)
+        regimes = detect_regime_changes(context)
 
     output_dir = Path(config.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     report_path = output_dir / "traffic_anomalies_report.xlsx"
     export_anomalies_to_excel(daily, monthly, report_path, context=context, regimes=regimes, source_issues=issues)
     plots_dir = None
-    plot_count = plotted_day_count = 0
+    plot_count = plotted_day_count = omitted_plot_count = 0
+    section_count = prepared.daily["road_section"].nunique()
     if config.generate_plots:
         from .plots import generate_anomaly_plots, generate_monthly_plots
-        plots_dir = output_dir / "plots"
-        batch = generate_anomaly_plots(context, daily, plots_dir)
-        plot_count, plotted_day_count = batch.file_count, batch.day_count
         from .systematic_plots import generate_systematic_plots
-        periods=generate_systematic_plots(context,plots_dir/"systematic")
-        if periods:
-            import json
-            manifest=json.loads(batch.manifest_path.read_text(encoding="utf-8"))
-            manifest["daily_file_count"]=batch.file_count
-            manifest["period_charts"]=[dict(row,file="systematic/"+row["file"]) for row in periods]
-            manifest["file_count"]=batch.file_count+len(periods)
-            batch.manifest_path.write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding="utf-8")
-            plot_count+=len(periods)
-        if config.plot_monthly_overview:
-            generate_monthly_plots(context, monthly, plots_dir / "months")
+        plots_dir = output_dir / "plots"
+        overview_count = section_count if config.daily_date is None and config.plot_monthly_overview else 0
+        batch = generate_anomaly_plots(context, daily, plots_dir, max_files=limits.max_charts,
+                                       reserved_files=len(persistent) + overview_count)
+        remaining = limits.max_charts - batch.file_count
+        period_limit = min(len(persistent), remaining)
+        overview_limit = min(overview_count, remaining - period_limit)
+        periods = generate_systematic_plots(context, plots_dir / "systematic", summary=audit, max_files=period_limit) if period_limit else []
+        overviews = generate_monthly_plots(context, monthly, plots_dir / "months", max_files=overview_limit) if overview_limit else []
+        plotted_day_count = batch.day_count
+        plot_count = batch.file_count + len(periods) + len(overviews)
+        omitted_plot_count = batch.omitted_count + len(persistent) - len(periods) + overview_count - len(overviews)
+        manifest = json.loads(batch.manifest_path.read_text(encoding="utf-8"))
+        manifest.update({
+            "daily_file_count": batch.file_count,
+            "period_charts": [dict(row, file="systematic/" + row["file"]) for row in periods],
+            "overview_charts": [dict(row, file="months/" + row["file"]) for row in overviews],
+            "file_count": plot_count,
+            "omitted_charts": omitted_plot_count,
+        })
+        with TemporaryDirectory(prefix=".plot-index-", dir=plots_dir) as temporary_dir:
+            temporary_index = Path(temporary_dir) / batch.manifest_path.name
+            temporary_index.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+            temporary_index.replace(batch.manifest_path)
 
     return AnalysisResult(
         record_count=len(data),
-        section_count=data["road_section"].nunique(),
+        section_count=section_count,
         daily_event_count=len(daily),
         anomalous_day_count=0 if daily.empty else len(daily[["Участок дороги", "Дата"]].drop_duplicates()),
         monthly_event_count=len(monthly),
@@ -98,4 +123,5 @@ def run_analysis(sources: Iterable[FileSource], config: AnalysisConfig) -> Analy
         plot_count=plot_count,
         plotted_day_count=plotted_day_count,
         systematic_event_count=len(persistent),
+        omitted_plot_count=omitted_plot_count,
     )
