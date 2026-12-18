@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Поток — анализ дорожного трафика</title>
+<style>
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:16px}
+body{margin:0;color:#102643;font:17px/1.53 "Segoe UI",Arial,sans-serif;--blue:#61edda;--ice:#f1f6fc}
+.wrap{width:min(1140px,90%);margin:auto}a{color:inherit;text-decoration:none}
+header,.brand,nav,.legend,.line{display:flex;align-items:center;gap:22px}
+header,.line{justify-content:space-between}header{height:74px}.brand{gap:9px;font-size:25px;font-weight:750;letter-spacing:-1px}
+nav{font-size:15px;font-weight:600;gap:34px}nav a:hover,summary{color:var(--blue)}
+.hero{background:var(--ice);position:relative;overflow:hidden}.copy{position:relative;width:49%;padding:clamp(68px,7vw,105px) 0}
+h1,h2,h3,p{margin:0}h1,h2{letter-spacing:-.052em;line-height:1.04;font-weight:700}
+h1{font-size:clamp(41px,4.6vw,68px)}h2{font-size:clamp(34px,4vw,55px)}h3{font-size:23px;line-height:1.2;letter-spacing:-.025em}
+p{color:#405572;margin-top:14px}.copy p{font-size:clamp(18px,1.48vw,21px);max-width:460px;margin:24px 0 32px}
+.cta{display:inline-flex;align-items:center;gap:12px;background:var(--blue);color:white;padding:15px 24px;border-radius:32px;font-weight:600}
+.cta:hover{background:#0940be}.map{position:absolute;inset:0 0 0 43%;mask-image:linear-gradient(90deg,transparent,#000 30%)}
+.map svg{width:100%;height:100%;display:block}.tag{position:absolute;left:55%;bottom:calc(50% + 28px);transform:translateX(-50%);background:white;box-shadow:0 10px 32px #13366b29;border-radius:16px;padding:14px 20px;white-space:nowrap;font-size:14px}
+.tag:after{content:"";position:absolute;bottom:-8px;left:calc(50% - 9px);border:9px solid white;transform:rotate(45deg)}
+.tag b{display:block;font-size:21px;color:#ff9569}.caption{position:absolute;right:4%;bottom:16px;font-size:13px;background:#ffffffec;padding:4px 10px;border-radius:7px}
+section{padding:76px 0}.grid{display:grid;grid-template-columns:1.35fr 1fr;gap:6%;margin-top:42px}
+.legend,small{font-size:14px;color:#405572}.legend span:before{content:"";display:inline-block;width:22px;border-top:3px solid var(--blue);vertical-align:middle;margin-right:7px}.legend span:first-child:before{border-top:3px dashed #8395ab}
+#chart{display:block;width:100%;margin:12px 0}.controls{background:var(--ice);border-radius:24px;padding:26px}
+output{font-size:26px;font-weight:bold}input{width:100%;accent-color:var(--blue);height:32px;margin:14px 0}
+button{font-family:inherit;font-weight:600;font-size:14px;cursor:pointer;background:white;border:1px solid #cedbed;color:inherit;padding:10px 13px;border-radius:22px}
+button[aria-pressed=true]{background:#102643;color:white;border-color:#102643}.presets{display:flex;gap:6px;flex-wrap:wrap}
+#status{margin-top:24px;font-size:21px;font-weight:bold}#reason{margin-top:5px;font-size:16px}
+details{margin-top:25px}summary{cursor:pointer;font-weight:600}.steps{background:#102643;color:white}
+.steps p{color:#c6d6ef;margin-top:7px}.steps .grid{grid-template-columns:1fr 1.4fr;margin:0}
+ol{padding:0;margin:0;list-style:none;counter-reset:item}li{position:relative;padding-left:56px}li+li{margin-top:32px}
+li:before{counter-increment:item;content:counter(item);position:absolute;left:0;top:0;width:36px;text-align:center;line-height:36px;background:#26466d;border-radius:50%;font-weight:600}
+.result{background:var(--ice);border-radius:22px;padding:28px}.result h3{margin:7px 0 22px}
+.result .line{padding:12px 0;border-top:1px solid #d2deed;flex-wrap:wrap;gap:5px}
+footer{padding:24px 0;border-top:1px solid #dae2ee;font-size:15px}
+@media(max-width:850px){.grid,.steps .grid{grid-template-columns:1fr;gap:30px}.copy{width:54%}.tag{left:55%}nav{gap:15px}.steps h2{max-width:500px}}
+@media(max-width:690px){header{height:60px}.brand{font-size:21px}nav{font-size:14px}nav a:first-child{display:none}
+.hero{display:flex;flex-direction:column}.copy{width:100%;padding:40px 0 0}.copy p{font-size:17px;margin:17px 0 22px}
+h1{font-size:clamp(32px,9.4vw,55px);text-wrap:balance}.cta{font-size:16px;padding:12px 19px}
+.map{position:relative;inset:auto;order:2;height:310px;margin-top:-8px;mask-image:linear-gradient(transparent,#000 22%)}.tag{left:55%;bottom:calc(50% + 20px);padding:9px 14px}.tag b{font-size:17px}
+section{padding:46px 0}.grid{margin-top:28px;gap:22px}.controls,.result{padding:18px}.legend{gap:13px}button{padding:9px 11px}li{padding-left:46px}h3{font-size:21px}.caption{bottom:8px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.cars{display:none}}
+
+:root{color-scheme:dark}body{background:#081322;color:#f2f7ff;--ice:#101e31;--blue:#61edda}
+.hero{background:#0b182a}.brand svg{width:142px;height:auto}p,small,.legend,.steps p{color:#b6c8df}
+.cta{background:#61edda;color:#061a26}.cta:hover{background:#99fff1}
+.map{mask-image:linear-gradient(90deg,transparent,#000 38%)}
+.caption{background:#081322eb;color:#bdcfe4}.tag{background:#101f33;border:1px solid #42546b;box-shadow:0 12px 30px #04081288}
+.tag:after{border-color:#101f33}.tag b{color:#ff9465}
+.steps{background:#0e1e32}li:before{border-radius:8px;background:#195caa;border:2px solid #bbe1ff;line-height:30px;width:34px}
+.controls,.result{border:1px solid #263c55}.result .line,footer{border-color:#2a3e57}
+button{background:#162b43;border-color:#354962}button[aria-pressed=true]{color:#081322;background:var(--blue);border-color:var(--blue)}
+input{appearance:none;display:block;height:28px;border-block:2px solid #8297ae;border-radius:4px;background:repeating-linear-gradient(90deg,#ffffffb3 0 11px,transparent 11px 22px) center/100% 2px no-repeat,#30435a;margin:24px 0}
+input::-webkit-slider-thumb{appearance:none;width:48px;height:40px;background:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2248%22%20height%3D%2232%22%20viewBox%3D%220%200%2048%2032%22%3E%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%2239%22%20height%3D%2224%22%20rx%3D%226%22%20fill%3D%22%23050b17%22%2F%3E%3Cpath%20d%3D%22M29%207L32%202M29%2025L32%2030%22%20stroke%3D%22%2361eeda%22%20stroke-width%3D%223%22%2F%3E%3Crect%20x%3D%222%22%20y%3D%225%22%20width%3D%2244%22%20height%3D%2222%22%20rx%3D%227%22%20fill%3D%22%2362f3dc%22%2F%3E%3Cpath%20fill%3D%22%23102840%22%20d%3D%22M10%208L16%2010V22L10%2024ZM28%2010L35%207Q39%2016%2035%2025L28%2022ZM15%207H31L27%209H18ZM15%2025H31L27%2023H18Z%22%2F%3E%3Crect%20x%3D%2217%22%20y%3D%2210%22%20width%3D%2210%22%20height%3D%2212%22%20rx%3D%222%22%20fill%3D%22%23abfff3%22%2F%3E%3Cpath%20stroke%3D%22%23ff563e%22%20stroke-width%3D%223%22%20d%3D%22M4%209V14M4%2018V23%22%2F%3E%3Cpath%20stroke%3D%22white%22%20stroke-width%3D%223%22%20d%3D%22M44%209V14M44%2018V23%22%2F%3E%3C%2Fsvg%3E") center no-repeat;cursor:grab;border:0;filter:drop-shadow(0 3px 4px #0008)}
+input::-moz-range-thumb{appearance:none;width:48px;height:40px;background:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2248%22%20height%3D%2232%22%20viewBox%3D%220%200%2048%2032%22%3E%3Crect%20x%3D%224%22%20y%3D%224%22%20width%3D%2239%22%20height%3D%2224%22%20rx%3D%226%22%20fill%3D%22%23050b17%22%2F%3E%3Cpath%20d%3D%22M29%207L32%202M29%2025L32%2030%22%20stroke%3D%22%2361eeda%22%20stroke-width%3D%223%22%2F%3E%3Crect%20x%3D%222%22%20y%3D%225%22%20width%3D%2244%22%20height%3D%2222%22%20rx%3D%227%22%20fill%3D%22%2362f3dc%22%2F%3E%3Cpath%20fill%3D%22%23102840%22%20d%3D%22M10%208L16%2010V22L10%2024ZM28%2010L35%207Q39%2016%2035%2025L28%2022ZM15%207H31L27%209H18ZM15%2025H31L27%2023H18Z%22%2F%3E%3Crect%20x%3D%2217%22%20y%3D%2210%22%20width%3D%2210%22%20height%3D%2212%22%20rx%3D%222%22%20fill%3D%22%23abfff3%22%2F%3E%3Cpath%20stroke%3D%22%23ff563e%22%20stroke-width%3D%223%22%20d%3D%22M4%209V14M4%2018V23%22%2F%3E%3Cpath%20stroke%3D%22white%22%20stroke-width%3D%223%22%20d%3D%22M44%209V14M44%2018V23%22%2F%3E%3C%2Fsvg%3E") center no-repeat;cursor:grab;border:0;filter:drop-shadow(0 3px 4px #0008)}
+.route{display:inline-block;background:#1757a6;border:1px solid #c5e1ff;border-radius:5px;padding:0 7px;font-weight:bold;margin-right:5px}
+@media(max-width:690px){.brand svg{width:110px}.map{mask-image:linear-gradient(transparent,#000 22%)}}
+@media(max-width:355px){.brand svg{width:92px}nav{gap:10px;font-size:13px}}
+</style><link rel="icon" href="icon.svg"></head>
+<body>
+<header class="wrap"><a class="brand" href="#" aria-label="Поток"><svg xmlns="http://www.w3.org/2000/svg" width="207" height="48" viewBox="0 0 207 48"><g fill="none" stroke-width="6" stroke-linejoin="round"><path stroke="#397BFF" d="M1 22H9C17 22 17 5 26 5H43"/><path stroke="#42BBFF" d="M1 32H13C21 32 21 15 30 15H43"/><path stroke="#63F0DB" d="M1 42H17C25 42 25 25 34 25H43"/></g><g transform="translate(57 10)" stroke="#F3F8FF" stroke-width="6" fill="none"><path d="M3 27V3H22V27M63 3H87M75 3V27M125 0V27M126 14H134L144 2M134 14L145 26"/><circle cx="43" cy="13.5" r="10.6"/><circle cx="104" cy="13.5" r="10.6"/></g></svg></a>
+<nav><a href="#demo">Пример</a><a href="#method">Алгоритм</a><a href="#report">Результат</a></nav></header>
+<main><div class="hero">
+<div class="map" aria-hidden="true">
+<svg viewBox="0 0 800 600" preserveAspectRatio="xMidYMid slice">
+<defs><g id="auto"><rect x="4" y="4" width="39" height="24" rx="6" fill="#050b17"/><path d="M29 7L32 2M29 25L32 30" stroke="#61eeda" stroke-width="3"/><rect x="2" y="5" width="44" height="22" rx="7" fill="currentColor"/><path fill="#102840" d="M10 8L16 10V22L10 24ZM28 10L35 7Q39 16 35 25L28 22ZM15 7H31L27 9H18ZM15 25H31L27 23H18Z"/><rect x="17" y="10" width="10" height="12" rx="2" fill="#abfff3"/><path stroke="#ff563e" stroke-width="3" d="M4 9V14M4 18V23"/><path stroke="white" stroke-width="3" d="M44 9V14M44 18V23"/></g>
+<pattern id="blocks" width="188" height="148" patternUnits="userSpaceOnUse" patternTransform="rotate(-26)">
+<rect width="188" height="148" fill="#13243a"/><path d="M0 0H188V148H0Z M0 79H188M74 0V148" stroke="#0a182a" fill="none" stroke-width="7"/>
+<path d="M15 16H57V60H44V29H15ZM87 18H139V31H87ZM155 17H172V62H155ZM16 93H57V108H16ZM90 92H103V119H169V133H90Z" fill="#1c314b"/>
+</pattern>
+<path id="back" d="M900 12L720 100Q695 112 680 128L544 270Q515 300 475 300H405Q367 300 340 327L270 396Q249 418 224 430L-50 564"/><path id="road" d="M-50 564L224 430Q249 418 270 396L340 327Q367 300 405 300H475Q515 300 544 270L680 128Q695 112 720 100L900 12"/>
+<path id="cross" d="M215 -50L368 258Q387 296 422 332L711 640M-80 294L820 -145M600 -10L820 440M204 650L850 335"/>
+</defs>
+<rect width="800" height="600" fill="url(#blocks)"/>
+<path d="M545 485l166-81 85 169-164 81zM130 105l91-44 42 86-91 44z" fill="#123838"/>
+<path d="M540 -70C325 120 577 202 505 359S224 471 370 710" fill="none" stroke="#103963" stroke-width="82"/>
+<g fill="none"><use href="#cross" stroke="#081523" stroke-width="17"/><use href="#cross" stroke="#334967" stroke-width="2"/>
+<use href="#road" stroke="#19345f" stroke-opacity=".14" stroke-width="34"/><use href="#road" stroke="#081325" stroke-width="34"/>
+<use href="#road" stroke="#147e85" stroke-width="24"/><path d="M340 327Q367 300 405 300H475Q515 300 544 270" stroke="#df5526" stroke-width="24"/>
+<use href="#road" stroke="white" stroke-opacity=".7" stroke-width="1.5" stroke-dasharray="8 8"/>
+</g><g class="cars"><g transform="translate(0 6) scale(.44) translate(-24 -16)" color="#64f8db"><use href="#auto"/></g><animateMotion rotate="auto" dur="26s" begin="-0s" repeatCount="indefinite" ><mpath href="#road"/></animateMotion></g>
+<g class="cars"><g transform="translate(0 6) scale(.44) translate(-24 -16)" color="#f5fbff"><use href="#auto"/></g><animateMotion rotate="auto" dur="26s" begin="-2s" repeatCount="indefinite" ><mpath href="#road"/></animateMotion></g>
+<g class="cars"><g transform="translate(0 6) scale(.44) translate(-24 -16)" color="#7ebdff"><use href="#auto"/></g><animateMotion rotate="auto" dur="26s" begin="-4s" repeatCount="indefinite" ><mpath href="#road"/></animateMotion></g>
+<g class="cars"><g transform="translate(0 6) scale(.44) translate(-24 -16)" color="#64f8db"><use href="#auto"/></g><animateMotion rotate="auto" dur="26s" begin="-10s" repeatCount="indefinite" ><mpath href="#road"/></animateMotion></g>
+<g class="cars"><g transform="translate(0 6) scale(.44) translate(-24 -16)" color="#f5fbff"><use href="#auto"/></g><animateMotion rotate="auto" dur="26s" begin="-16s" repeatCount="indefinite" ><mpath href="#road"/></animateMotion></g>
+<g class="cars"><g transform="translate(0 6) scale(.44) translate(-24 -16)" color="#7ebdff"><use href="#auto"/></g><animateMotion rotate="auto" dur="26s" begin="-19s" repeatCount="indefinite" ><mpath href="#road"/></animateMotion></g>
+<g class="cars"><g transform="translate(0 6) scale(.44) translate(-24 -16)" color="#64f8db"><use href="#auto"/></g><animateMotion rotate="auto" dur="24s" begin="-0s" repeatCount="indefinite" ><mpath href="#back"/></animateMotion></g>
+<g class="cars"><g transform="translate(0 6) scale(.44) translate(-24 -16)" color="#f5fbff"><use href="#auto"/></g><animateMotion rotate="auto" dur="24s" begin="-3s" repeatCount="indefinite" ><mpath href="#back"/></animateMotion></g>
+<g class="cars"><g transform="translate(0 6) scale(.44) translate(-24 -16)" color="#7ebdff"><use href="#auto"/></g><animateMotion rotate="auto" dur="24s" begin="-7s" repeatCount="indefinite" ><mpath href="#back"/></animateMotion></g>
+<g class="cars"><g transform="translate(0 6) scale(.44) translate(-24 -16)" color="#64f8db"><use href="#auto"/></g><animateMotion rotate="auto" dur="24s" begin="-9s" repeatCount="indefinite" ><mpath href="#back"/></animateMotion></g>
+<g class="cars"><g transform="translate(0 6) scale(.44) translate(-24 -16)" color="#f5fbff"><use href="#auto"/></g><animateMotion rotate="auto" dur="24s" begin="-15s" repeatCount="indefinite" ><mpath href="#back"/></animateMotion></g>
+<g class="cars"><g transform="translate(0 6) scale(.44) translate(-24 -16)" color="#7ebdff"><use href="#auto"/></g><animateMotion rotate="auto" dur="24s" begin="-20s" repeatCount="indefinite" ><mpath href="#back"/></animateMotion></g>
+<circle cx="440" cy="300" r="29" fill="#ff532f44"/><circle cx="440" cy="300" r="13" stroke="white" stroke-width="5" fill="#ff7541"/>
+</svg><div class="tag"><span class="route">12</span> 08:00–08:59<b>Поток снизился на 52%</b></div><div class="caption">Условная схема · пример расчёта</div></div>
+<div class="wrap"><div class="copy"><h1>Как найти аномалии в&nbsp;дорожном потоке</h1>
+<p>Анализатор сравнивает показания дорожных счётчиков с историей участка и подсказывает, где и когда стоит проверить данные в первую очередь.</p>
+<a href="#demo" class="cta"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 6H19M1 14H19"/><circle cx="6" cy="6" r="3" fill="#61edda"/><circle cx="14" cy="14" r="3" fill="#61edda"/></svg>Проверить на примере</a></div></div></div>
+<section class="wrap" id="demo"><h2>Когда спад становится аномалией?</h2>
+<p>В понедельник с 08:00 до 08:59 здесь обычно проезжает 1 000 машин. Измените показание счётчика для этого часа.</p>
+<div class="grid"><div><div class="legend"><span>Норма</span><span>Измерение</span></div>
+<svg id="chart" role="img"></svg><small>Участок 12 · машин за час · демонстрационные данные</small></div>
+<div class="controls"><div class="line"><label for="count">Машин за час</label><output id="value" for="count"></output></div>
+<input type="range" min="100" max="1600" step="10" value="480" id="count" aria-describedby="hint"><small id="hint" style="display:block;margin:-6px 0 16px">Передвиньте машину или выберите сценарий</small>
+<div class="presets"><button data-n="480">Спад</button><button data-n="980">Норма</button><button data-n="1470">Всплеск</button><button data-n="">Пропуск</button></div>
+<div aria-live="polite"><div id="status"></div><p id="reason"></p></div></div></div>
+<details><summary>Как получился порог срабатывания?</summary>
+<p>Для примера взяли шесть других понедельников. За тот же час проехали 920, 960, 990, 1 010, 1 040 и 1 080 машин. Медиана равна 1 000. Медиана абсолютных отклонений от неё (MAD) равна 40.</p>
+<p>Алгоритм выбирает наибольшее из трёх значений — 1,4826 × MAD, 10% нормы и 20 машин. Здесь масштаб разброса равен 100. Разницу между измерением и нормой делим на этот масштаб и получаем Z.</p>
+<p>Для сигнала нужны одновременно |Z| ≥ 3,5 и отклонение минимум на 35% нормы и 50 машин. Здесь оба условия выполняются при 650 машинах и меньше или 1 350 и больше.</p></details>
+</section>
+<section class="steps" id="method"><div class="wrap grid"><h2>Как алгоритм проверяет участок</h2><ol>
+<li><h3>Читает данные счётчиков</h3><p>Из почасовой выгрузки Excel берёт число машин, скорость и загрузку по направлениям. Отмечает пропуски и подозрительные повторы показаний.</p></li>
+<li><h3>Вычисляет норму для каждого часа</h3><p>Сравнивает один и тот же день недели и час на этом участке. Нужно хотя бы шесть пригодных дней. В архиве ищет их в пределах 84 дней до и после даты, в ежедневном отчёте использует только прошлое.</p></li>
+<li><h3>Ищет отклонения</h3><p>Проверяет величину изменения и обычный разброс. Отдельно анализирует объём за сутки, распределение машин по часам, скорость, доли направлений и показатели одного месяца в разные годы.</p></li>
+<li><h3>Расставляет приоритеты</h3><p>Объединяет соседние часы спада за день. В начало очереди ставит спады со снижением скорости, затем длительные и после них одночасовые.</p></li>
+</ol></div></section>
+<section id="report" class="wrap"><h2>Что получает специалист</h2><div class="grid"><div>
+<h3>Реестр Excel и графики по участкам</h3><p>На листе «Первая проверка» специалист видит, с какого участка и интервала начать. На графике можно сравнить измерения с нормой и проверить, в каком направлении изменился поток.</p>
+<p>Например, за утренний час счётчик зарегистрировал на 520 машин меньше обычного. Чтобы установить причину, специалист сверяет этот интервал с журналом дорожных событий и проверяет работу счётчика.</p>
+</div><div class="result"><small>Пример из отчёта · сценарий «Спад»</small><h3>Участок 12 · 08:00–08:59</h3>
+<div class="line">Направление <b>Общий поток</b></div><div class="line">Норма <b>1 000 авт./ч</b></div><div class="line">Измерение <b>480 авт./ч</b></div><div class="line">Отклонение <b style="color:#ff9569">−52% · Z = −5,2</b></div></div></div>
+<details><summary>Что можно заключить по сигналу?</summary><p>Сигнал указывает на необычные измерения. По нему одному нельзя подтвердить ДТП, затор или поломку. Для оценки точности нужны события с известными причинами и проверка порогов на таких данных.</p></details></section>
+</main><footer class="wrap line"><b>Поток</b><a href="#">В начало</a></footer>
+<script>
+const $=id=>document.getElementById(id), slider=$('count'), chart=$('chart');
+let missing=false;
+const presets=document.querySelectorAll('button');
+function update(){
+ const n=+slider.value,d=n-1000,z=d/100,hit=Math.abs(z)>=3.5&&Math.abs(d)>=350;
+ $('value').textContent=missing?'—':n.toLocaleString('ru');
+ presets.forEach(b=>b.setAttribute('aria-pressed',missing?b.dataset.n==='':+b.dataset.n===n));
+ $('status').textContent=missing?'Нет измерения':hit?(d<0?'Аномальный спад':'Аномальный всплеск'):'В пределах порога';
+ $('status').style.color=hit&&!missing?'#ff9569':'#f3f8ff';
+ $('reason').textContent=missing?'Программа отметит пропуск отдельно. Поток за этот час неизвестен.':
+ 'Отклонение '+(d>0?'+':'')+d/10+'%. Z = '+z.toFixed(1).replace('.',',')+'. '+(hit?'Оба порога пройдены. Час попадёт в реестр.':'Разница меньше 350 машин. Сигнала по потоку нет.');
+ const w=chart.clientWidth,h=246,x=i=>45+i*(w-68)/8,y=v=>210-v*.115;
+ chart.setAttribute('viewBox','0 0 '+w+' '+h);
+ chart.setAttribute('aria-label','Поток с 04 до 12 часов. В 08:00 '+$('status').textContent+' '+$('reason').textContent);
+ const norm=[180,310,540,840,1000,1110,960,900,930],fact=[190,330,510,870,n,1060,940,920,970];
+ const path=a=>a.map((v,i)=>i===4&&missing?'':(i===0||i===5&&missing?'M':'L')+x(i)+' '+y(v)).join(' ');
+ chart.innerHTML='<g font-size="13" fill="#acbdd4">'+[0,400,800,1200,1600].map(v=>'<path stroke="#263950" d="M42 '+y(v)+'H'+w+'"/><text x="0" y="'+(y(v)+4)+'">'+v+'</text>').join('')+
+ norm.map((_,i)=>w<470&&i%2?'':'<text text-anchor="middle" x="'+x(i)+'" y="235">'+String(i+4).padStart(2,'0')+':00</text>').join('')+
+ '<path stroke="#8395ab" stroke-width="3" stroke-dasharray="6 5" fill="none" d="'+path(norm)+'"/><path stroke="#61edda" stroke-width="4" fill="none" stroke-linejoin="round" d="'+path(fact)+'"/>'+
+ (missing?'<text x="'+x(4)+'" y="140" text-anchor="middle">Нет данных</text>':'<circle cx="'+x(4)+'" cy="'+y(n)+'" r="8" stroke="white" stroke-width="3" fill="'+(hit?'#ff8250':'#61edda')+'"/>')+'</g>';
+}
+slider.oninput=()=>{missing=false;update()};
+presets.forEach(b=>b.onclick=()=>{missing=b.dataset.n==='';if(!missing)slider.value=b.dataset.n;update()});
+window.onresize=update;update();
+</script></body></html>
